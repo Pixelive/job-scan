@@ -17,6 +17,10 @@ Web app for install jobs: scan serial numbers by category, take the job photos, 
 - Android (Chrome): menu > Add to Home screen > Install.
 - iPhone (Safari): Share > Add to Home Screen.
 
+## Release an update
+
+Raise the number in `CACHE` in `sw.js`, then push to `main`. Phones update when the app is opened with a connection.
+
 ## Change the categories or Slack headings
 
 Edit `CATEGORIES` in `message.js`.

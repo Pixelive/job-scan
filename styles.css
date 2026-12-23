@@ -27,6 +27,7 @@ h1 { font-size: 1.375rem; line-height: 1.2; font-weight: 700; }
 h2 { font-size: 1.125rem; line-height: 1.3; font-weight: 700; }
 button, input, label.btn { font: inherit; color: inherit; touch-action: manipulation; }
 button, label.btn { cursor: pointer; }
+label.btn { font-weight: 700; }
 svg { width: 1.625rem; height: 1.625rem; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 :focus-visible { outline: 3px solid var(--sun); outline-offset: 2px; box-shadow: 0 0 0 2px var(--ink); }
 
@@ -54,11 +55,13 @@ svg { width: 1.625rem; height: 1.625rem; flex: none; fill: none; stroke: current
 .qty.done { border-color: var(--strap); background: var(--strap); color: #fff; }
 
 .empty { padding: 20vh .5rem 0; max-width: 24rem; }
+.version { margin-top: 1.5rem; color: var(--soft); font-size: .9375rem; text-align: center; }
 .empty h2 { font-size: 1.75rem; margin-bottom: .5rem; }
 
 .foot { position: fixed; inset: auto 0 0; z-index: 2; padding: .75rem 1rem calc(.75rem + var(--safe-b)); background: var(--floor); border-top: 1px solid var(--line); display: flex; gap: .75rem; justify-content: center; }
 .btn { display: inline-flex; align-items: center; justify-content: center; min-height: 3.5rem; padding: .5rem 1.25rem; border: 2px solid transparent; border-radius: 8px; font-weight: 700; text-align: center; }
 .foot .btn { flex: 1; max-width: 38rem; }
+.cam-page .foot .btn { padding-inline: .5rem; }
 .btn.primary { background: var(--sun); color: var(--ink); }
 .btn.secondary { background: var(--blue); color: #fff; }
 .btn.quiet { background: var(--paper); border-color: #8d9cab; }
@@ -76,6 +79,12 @@ svg { width: 1.625rem; height: 1.625rem; flex: none; fill: none; stroke: current
 .viewer.photo { flex-basis: 75%; }
 .viewer.photo video { object-fit: contain; }
 .frame { position: absolute; left: 50%; top: 44%; width: min(90%, 34rem); height: min(46%, 15rem); transform: translate(-50%, -50%); border: 4px solid var(--sun); border-radius: 6px; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .45); }
+.grip { position: absolute; width: 3rem; height: 3rem; padding: 0; border: 0; background: none; touch-action: none; }
+.grip::after { content: ''; position: absolute; inset: .75rem; border-radius: 50%; background: var(--sun); border: 3px solid var(--ink); }
+.grip.tl { left: -1.625rem; top: -1.625rem; } .grip.tr { right: -1.625rem; top: -1.625rem; }
+.grip.bl { left: -1.625rem; bottom: -1.625rem; } .grip.br { right: -1.625rem; bottom: -1.625rem; }
+.focus-ring { position: absolute; width: 4rem; height: 4rem; margin: -2rem 0 0 -2rem; border: 3px solid #fff; border-radius: 50%; pointer-events: none; animation: ring .3s; }
+@keyframes ring { from { transform: scale(1.5); } }
 .frame.hit { animation: hit .5s; }
 @keyframes hit { 0%, 60% { border-color: #3ddc84; background: rgb(61 220 132 / .35); } }
 .hint { position: absolute; left: 50%; bottom: .75rem; transform: translateX(-50%); width: max-content; max-width: 92%; padding: .375rem .875rem; border-radius: 4px; background: rgb(0 0 0 / .72); text-align: center; font-weight: 600; }
@@ -86,6 +95,7 @@ svg { width: 1.625rem; height: 1.625rem; flex: none; fill: none; stroke: current
 .tool[aria-pressed=true] { background: var(--sun); color: var(--ink); }
 .choices { position: absolute; inset: auto 0 0; max-height: 75%; overflow: auto; padding: .75rem; background: var(--paper); color: var(--ink); display: grid; gap: .5rem; }
 .choices p { font-weight: 700; }
+.choices .shut { border-color: #8d9cab; text-align: center; }
 .choices button { min-height: 3.25rem; padding: .5rem .75rem; border: 2px solid var(--blue); border-radius: 6px; background: none; text-align: left; font-weight: 600; overflow-wrap: anywhere; }
 .cam-error { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: .75rem; padding: 1.5rem; background: var(--ink); overflow: auto; }
 

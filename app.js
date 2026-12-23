@@ -1,6 +1,6 @@
 import * as db from './db.js';
 import { CATEGORIES, buildMessage, cleanCode } from './message.js';
-import { openCamera, startScanning } from './scanner.js';
+import { openCamera, readPhoto, rememberCamera, startScanning } from './scanner.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
@@ -16,6 +16,7 @@ const ICON = {
   camera: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
   edit: '<path d="M4 20l1-4L16 5l3 3L8 19z"/>',
   trash: '<path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13"/>',
+  lens: '<path d="M4 9a8 8 0 0114-3l2 2M20 4v4h-4M20 15a8 8 0 01-14 3l-2-2M4 20v-4h4"/>',
   torch: '<path d="M13 3L6 13h5l-1 8 8-11h-6z"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
 };
@@ -135,6 +136,14 @@ async function render() {
 }
 const on = (sel, fn) => app.querySelectorAll(sel).forEach(el => el.addEventListener('click', () => fn(el.dataset, el)));
 
+/* Updates: a new version takes over by itself, but never in the middle of a job */
+let updateReady = false;
+async function showVersion() {
+  const v = (await globalThis.caches?.keys())?.map(k => /^job-scan-v(\d+)$/.exec(k)?.[1]).filter(Boolean).at(-1);
+  const main = $('main', app);
+  if (v && !job && main) main.insertAdjacentHTML('beforeend', `<p class="version">Version ${v}</p>`);
+}
+
 /* Home */
 function homeScreen(jobs) {
   app.innerHTML = `
@@ -148,6 +157,8 @@ function homeScreen(jobs) {
       : `<div class="empty"><h2>No jobs yet</h2><p>Start a job to scan its serial numbers and take its photos. Everything is saved on this phone.</p></div>`}
     </main>
     <footer class="foot"><button class="btn primary" id="new">New job</button></footer>`;
+  showVersion();
+  if (updateReady) return location.reload();
   on('.row', d => go(`#/job/${d.id}`));
   on('#new', async () => {
     const name = await askJobName('New job', 'Create job');
@@ -210,7 +221,7 @@ function cameraError(e) {
   return ['The camera did not start', 'Try again, or restart the browser.'];
 }
 function runCamera(size, onReady) {
-  const video = $('video', app), box = $('#cam-error', app), tools = $('#cam-tools', app);
+  const video = $('video', app), box = $('#cam-error', app), tools = $('#cam-tools', app), viewer = $('.viewer', app);
   let cam = null, token = 0, stopReady;
   function stop() { token++; stopReady?.(); stopReady = null; cam?.stop(); cam = null; tools.innerHTML = ''; }
   async function start() {
@@ -218,8 +229,8 @@ function runCamera(size, onReady) {
     const mine = token;
     box.hidden = true;
     try {
-      const c = await openCamera(video, size);
-      if (mine !== token) return c.stop();
+      const c = await openCamera(video, size, () => mine === token);
+      if (mine !== token) return c?.stop();
       cam = c;
       showTools();
       stopReady = onReady?.(video);
@@ -236,10 +247,18 @@ function runCamera(size, onReady) {
     const steps = zoom ? [1, 2, 3].filter(z => z >= zoom.min && z <= zoom.max) : [];
     tools.innerHTML =
       (steps.length > 1 ? steps.map(z => `<button class="tool" data-zoom="${z}" aria-pressed="${z === 1}">${z}×</button>`).join('') : '') +
-      (torch ? `<button class="tool" data-torch aria-pressed="false" aria-label="Light">${icon('torch')}</button>` : '');
+      (torch ? `<button class="tool" data-torch aria-pressed="false" aria-label="Light">${icon('torch')}</button>` : '') +
+      (cam.cams.length > 1 ? `<button class="tool" data-lens aria-label="Switch camera">${icon('lens')}</button>` : '');
     tools.onclick = async e => {
       const b = e.target.closest('button');
       if (!b || !cam) return;
+      if ('lens' in b.dataset) {
+        const next = (cam.index + 1) % cam.cams.length, total = cam.cams.length;
+        rememberCamera(cam.cams[next].deviceId);
+        await start();
+        if (cam) toast(`Camera ${next + 1} of ${total}${cam.focuses ? '' : ', no autofocus'}`);
+        return;
+      }
       const isTorch = 'torch' in b.dataset, onNow = b.getAttribute('aria-pressed') === 'true';
       try {
         await cam.set(isTorch ? { torch: !onNow } : { zoom: +b.dataset.zoom });
@@ -248,10 +267,72 @@ function runCamera(size, onReady) {
       } catch { toast(isTorch ? 'The light is not available' : 'Zoom is not available'); }
     };
   }
+  // Tap the picture to focus there
+  viewer.addEventListener('click', async e => {
+    if (!cam || (e.target !== video && e.target.id !== 'frame')) return;
+    const v = video.getBoundingClientRect();
+    const fit = getComputedStyle(video).objectFit === 'cover' ? Math.max : Math.min;
+    const k = fit(v.width / video.videoWidth, v.height / video.videoHeight);
+    const at = (p, start, len, full) => Math.min(1, Math.max(0, (p - start - (len - full * k) / 2) / (full * k)));
+    try {
+      const ok = await cam.focusAt(at(e.clientX, v.left, v.width, video.videoWidth), at(e.clientY, v.top, v.height, video.videoHeight));
+      if (!ok) return;
+      const ring = document.createElement('i');
+      ring.className = 'focus-ring';
+      ring.style.left = `${e.clientX - v.left}px`; ring.style.top = `${e.clientY - v.top}px`;
+      viewer.append(ring);
+      setTimeout(() => ring.remove(), 900);
+    } catch (err) { console.error(err); }
+  });
   const visible = () => (document.hidden ? stop() : start());
   document.addEventListener('visibilitychange', visible);
   start();
   return () => { document.removeEventListener('visibilitychange', visible); stop(); };
+}
+
+/* Scan area: drag a corner to resize. The size is kept for next time. */
+const FRAME_KEY = 'job-scan-frame';
+function resizableFrame(frame, onDrag) {
+  const viewer = frame.parentElement;
+  const limit = (v, min, max) => Math.min(max, Math.max(min, v));
+  let size = null; // fractions of the viewer
+  try {
+    const s = JSON.parse(localStorage.getItem(FRAME_KEY));
+    if (s?.w > 0 && s?.h > 0) size = s;
+  } catch { /* use the standard size */ }
+  function apply(w, h) {
+    const v = viewer.getBoundingClientRect();
+    size = { w: limit(w, 80 / v.width, 0.96), h: limit(h, 40 / v.height, 0.66) };
+    frame.style.width = `${size.w * 100}%`;
+    frame.style.height = `${size.h * 100}%`;
+  }
+  const keep = () => { try { localStorage.setItem(FRAME_KEY, JSON.stringify(size)); } catch { /* not remembered */ } };
+  if (size) apply(size.w, size.h);
+  frame.innerHTML = ['tl', 'tr', 'bl', 'br'].map(c => `<button type="button" class="grip ${c}" ${c === 'br' ? 'aria-label="Resize scan area. Use the arrow keys."' : 'tabindex="-1" aria-hidden="true"'}></button>`).join('');
+  frame.querySelectorAll('.grip').forEach(g => {
+    g.onpointerdown = e => {
+      e.preventDefault();
+      g.setPointerCapture(e.pointerId);
+      onDrag(true);
+      const f = frame.getBoundingClientRect(), v = viewer.getBoundingClientRect();
+      const cx = f.left + f.width / 2, cy = f.top + f.height / 2;
+      const corner = [/tr|br/.test(g.className) ? f.right : f.left, /bl|br/.test(g.className) ? f.bottom : f.top];
+      const dx = e.clientX - corner[0], dy = e.clientY - corner[1]; // where the finger landed on the corner
+      g.onpointermove = m => apply(2 * Math.abs(m.clientX - dx - cx) / v.width, 2 * Math.abs(m.clientY - dy - cy) / v.height);
+      g.onpointerup = g.onpointercancel = () => {
+        g.onpointermove = g.onpointerup = g.onpointercancel = null;
+        keep(); onDrag(false);
+      };
+    };
+    g.onkeydown = e => {
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      const f = frame.getBoundingClientRect(), v = viewer.getBoundingClientRect();
+      apply(f.width / v.width + d[0] * 0.04, f.height / v.height + d[1] * 0.04);
+      keep();
+    };
+  });
 }
 
 /* Scan */
@@ -273,11 +354,12 @@ function scanScreen(cat) {
       <div class="codes"><ol id="codes"></ol></div>
       <footer class="foot two">
         <button class="btn quiet" id="type">Type it</button>
+        <label class="btn quiet">Use photo<input type="file" id="shot" accept="image/*" capture="environment"></label>
         <button class="btn primary" id="done">Done</button>
       </footer>
     </div>`;
   const owner = job, codes = list(cat.id), frame = $('#frame'), hint = $('#hint'), choices = $('#choices');
-  let scan, hintTimer, shown = '';
+  let scan, hintTimer, shown = '', dragging = false, fromPhoto = null;
   const idle = hint.textContent;
   function say(text, tone = '') {
     clearTimeout(hintTimer);
@@ -304,6 +386,7 @@ function scanScreen(cat) {
     frame.classList.remove('hit'); void frame.offsetWidth; frame.classList.add('hit');
   }
   function offer(options) {
+    if (fromPhoto) return;
     const key = options.join('\n');
     if (key === shown) return;
     shown = key;
@@ -311,9 +394,32 @@ function scanScreen(cat) {
     hint.hidden = !!options.length;
     choices.innerHTML = options.length ? `<p>Which one is the serial?</p>${options.map(c => `<button data-code="${esc(c)}">${esc(c)}</button>`).join('')}` : '';
   }
+  // Codes found in a photo stay on screen until closed, so several can be added
+  function offerPhoto(codesFound) {
+    fromPhoto = codesFound.length ? codesFound : null;
+    shown = '';
+    choices.hidden = !fromPhoto;
+    hint.hidden = !!fromPhoto;
+    choices.innerHTML = fromPhoto ? `<p>Tap each serial to add it</p>${fromPhoto.map(c => `<button data-code="${esc(c)}">${esc(c)}</button>`).join('')}<button class="shut" data-shut>Close</button>` : '';
+  }
+  $('#shot').onchange = async e => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    toast('Reading the photo…');
+    try {
+      const all = await readPhoto(file);
+      if (!app.contains(frame)) return;
+      const fresh = all.filter(c => !where(c));
+      if (fresh.length) { $('#toast').className = ''; offerPhoto(fresh); }
+      else toast(all.length ? `Already in ${where(all[0])}` : 'No code found in the photo. Move closer, keep it sharp and try again.');
+    } catch (err) { console.error(err); toast('The photo could not be read. Try again, or type the serial.'); }
+  };
   choices.onclick = e => {
+    if (e.target.closest('[data-shut]')) return offerPhoto([]);
     const code = e.target.closest('[data-code]')?.dataset.code;
     if (!code) return;
+    if (fromPhoto) { add(code); return offerPhoto(fromPhoto.filter(c => c !== code)); }
     scan?.picked(code); offer([]); add(code);
   };
   $('#codes').onclick = e => {
@@ -338,10 +444,12 @@ function scanScreen(cat) {
     if (code) add(code);
   });
   draw();
+  resizableFrame(frame, on => { dragging = on; });
   leave = runCamera([1920, 1080], video => {
     scan = startScanning({
       video, frame, where,
       existing: () => codes,
+      paused: () => dragging || !!fromPhoto,
       onAdd: add,
       onChoices: offer,
       onDuplicate: (at, isNew) => { if (isNew) beep(320, 160); say(`Already in ${at}`, 'warn'); },
@@ -506,4 +614,12 @@ function sendScreen() {
 }
 
 render();
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(console.error);
+if ('serviceWorker' in navigator) {
+  const updating = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!updating || updateReady) return;
+    updateReady = true;
+    if (!job && !location.hash.startsWith('#/job/') && !$('dialog[open]')) location.reload();
+  });
+  navigator.serviceWorker.register('sw.js').catch(console.error);
+}

@@ -35,25 +35,105 @@ async function loadNative() {
   return native;
 }
 
-export async function openCamera(video, size) {
-  if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('No camera API', 'NotSupportedError');
-  const stream = await navigator.mediaDevices.getUserMedia({
+/* Camera choice.
+   Phones with several back lenses may hand the browser the ultra-wide one, which on many models
+   cannot focus. Android names them "camera2 0, facing back": the lowest number is the main lens. */
+const CAMERA_KEY = 'job-scan-camera';
+const store = {
+  get() { try { return localStorage.getItem(CAMERA_KEY); } catch { return null; } },
+  set(id) { try { id ? localStorage.setItem(CAMERA_KEY, id) : localStorage.removeItem(CAMERA_KEY); } catch { /* not remembered */ } },
+};
+const pause = ms => new Promise(r => setTimeout(r, ms));
+const androidNumber = d => +(/camera2?\s*(\d+),\s*facing back/i.exec(d.label)?.[1] ?? NaN);
+const canFocus = track => !!track.getCapabilities?.().focusMode?.includes('continuous');
+const stopStream = s => s.getTracks().forEach(t => t.stop());
+
+async function backCameras() {
+  const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId);
+  const back = all.filter(d => /back|rear|environment/i.test(d.label));
+  return (back.length ? back : all.filter(d => !/front|user/i.test(d.label)))
+    .sort((a, b) => (androidNumber(a) || 0) - (androidNumber(b) || 0));
+}
+
+async function getStream(size, deviceId) {
+  const ask = () => navigator.mediaDevices.getUserMedia({
     audio: false,
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: size[0] }, height: { ideal: size[1] } },
+    video: {
+      ...(deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: 'environment' } }),
+      width: { ideal: size[0] }, height: { ideal: size[1] },
+    },
   });
-  const track = stream.getVideoTracks()[0];
-  const caps = track.getCapabilities?.() ?? {};
-  if (caps.focusMode?.includes('continuous')) {
-    track.applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
+  try { return await ask(); } catch (e) {
+    if (e.name !== 'NotReadableError' && e.name !== 'AbortError') throw e;
+    await pause(400); // the previous lens may still be closing
+    return ask();
   }
+}
+
+async function bestStream(size) {
+  const saved = store.get();
+  if (saved) {
+    try { return await getStream(size, saved); } catch (e) {
+      if (e.name === 'NotAllowedError') throw e;
+      store.set(null);
+    }
+  }
+  let stream = await getStream(size);
+  const cams = (await backCameras().catch(() => [])).filter(d => !Number.isNaN(androidNumber(d)));
+  if (cams.length < 2) return stream;
+  const idOf = s => s.getVideoTracks()[0].getSettings().deviceId;
+  if (idOf(stream) === cams[0].deviceId && canFocus(stream.getVideoTracks()[0])) return stream;
+  // Main lens first, then any other back lens that can focus.
+  for (const cam of [...cams, cams[0]]) {
+    try {
+      if (idOf(stream) !== cam.deviceId) {
+        stopStream(stream);
+        stream = await getStream(size, cam.deviceId);
+      }
+      if (canFocus(stream.getVideoTracks()[0])) { store.set(cam.deviceId); return stream; }
+    } catch (e) { console.error(e); }
+  }
+  return stream.active ? stream : getStream(size);
+}
+
+let queue = Promise.resolve(); // one camera request at a time
+export function openCamera(video, size, wanted) {
+  const result = queue.then(() => (wanted() ? open(video, size) : null));
+  queue = result.catch(() => {});
+  return result;
+}
+
+async function open(video, size) {
+  if (!navigator.mediaDevices?.getUserMedia) throw new DOMException('No camera API', 'NotSupportedError');
+  const stream = await bestStream(size);
+  const track = stream.getVideoTracks()[0];
   video.srcObject = stream;
   await video.play().catch(() => {});
+  const caps = track.getCapabilities?.() ?? {};
+  const now = track.getSettings();
+  const set = c => track.applyConstraints({ advanced: [c] });
+  const modes = caps.focusMode ?? [];
+  if (caps.zoom?.min < 1 && now.zoom !== 1) await set({ zoom: 1 }).catch(() => {});
+  // Asking again for a focus mode that is already on can upset some phones.
+  if (modes.includes('continuous') && now.focusMode !== 'continuous') await set({ focusMode: 'continuous' }).catch(() => {});
+  const cams = await backCameras().catch(() => []);
+  let refocus;
   return {
-    caps,
-    set: c => track.applyConstraints({ advanced: [c] }),
-    stop() { stream.getTracks().forEach(t => t.stop()); video.srcObject = null; },
+    caps, set, cams,
+    index: cams.findIndex(d => d.deviceId === now.deviceId),
+    focuses: modes.includes('continuous') || modes.includes('single-shot'),
+    // x and y go from 0 to 1 across the picture
+    async focusAt(x, y) {
+      if (!modes.includes('single-shot')) return false;
+      clearTimeout(refocus);
+      await set({ focusMode: 'single-shot', ...(caps.pointsOfInterest && { pointsOfInterest: [{ x, y }] }) });
+      if (modes.includes('continuous')) refocus = setTimeout(() => set({ focusMode: 'continuous' }).catch(() => {}), 3000);
+      return true;
+    },
+    stop() { clearTimeout(refocus); stopStream(stream); video.srcObject = null; },
   };
 }
+export const rememberCamera = id => store.set(id);
 
 // Part of the video frame that sits under `frame` when the video is shown with object-fit: cover.
 function cropFor(video, frame) {
@@ -66,14 +146,47 @@ function cropFor(video, frame) {
   return [x0, y0, Math.min(w, x + f.width / scale) - x0, Math.min(h, y + f.height / scale) - y0];
 }
 
+async function readWithZxing(ctx) {
+  const z = await loadZxing();
+  const found = await z.readBarcodes(ctx.getImageData(0, 0, ctx.canvas.width, ctx.canvas.height),
+    { formats: ZXING, textMode: 'Plain', tryHarder: true, maxNumberOfSymbols: 12 });
+  return found.filter(r => r.isValid).map(r => ({ text: r.text, retail: /ean|upc/i.test(r.format) }));
+}
+
+// Every code in a photo, best candidates for a serial first.
+export async function readPhoto(file) {
+  const bmp = await createImageBitmap(file);
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const found = new Map();
+  for (const side of [3000, 1600]) {
+    const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+    canvas.width = Math.round(bmp.width * k); canvas.height = Math.round(bmp.height * k);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    const det = await loadNative();
+    const reads = await Promise.all([
+      det ? det.detect(canvas).then(a => a.map(r => ({ text: r.rawValue, retail: /ean|upc/.test(r.format) }))).catch(() => []) : [],
+      readWithZxing(ctx),
+    ]);
+    for (const r of reads.flat()) {
+      const code = cleanCode(r.text);
+      if (code.length >= 4) found.set(code, r.retail || isWebLink(code));
+    }
+    if (found.size) break;
+  }
+  bmp.close();
+  return [...found].sort((a, b) => a[1] - b[1]).map(([c]) => c);
+}
+
 /**
  * Reads codes inside `frame` until stopped.
  * Adds a code by itself only when it is clearly the right one; otherwise offers choices.
  *   existing()     codes already in this category
  *   where(code)    label of the place a code is already listed in this job, or undefined
+ *   paused()       true while nothing should be added
  *   onAdd(code), onChoices(codes), onDuplicate(label, isNew), onError()
  */
-export function startScanning({ video, frame, existing, where, onAdd, onChoices, onDuplicate, onError }) {
+export function startScanning({ video, frame, existing, where, paused, onAdd, onChoices, onDuplicate, onError }) {
   const canvas = document.createElement('canvas');
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   const seen = new Map();
@@ -84,7 +197,7 @@ export function startScanning({ video, frame, existing, where, onAdd, onChoices,
   async function read() {
     const [x, y, w, h] = cropFor(video, frame);
     if (w < 20 || h < 20) return [];
-    const k = Math.min(1, 1600 / w);
+    const k = w > 1600 ? 1600 / w : w < 500 ? 2 : 1;
     canvas.width = Math.round(w * k);
     canvas.height = Math.round(h * k);
     ctx.drawImage(video, x, y, w, h, 0, 0, canvas.width, canvas.height);
@@ -94,13 +207,11 @@ export function startScanning({ video, frame, existing, where, onAdd, onChoices,
     if (det && !(stuck && ++turn % 2)) {
       return (await det.detect(canvas)).map(r => ({ text: r.rawValue, retail: /ean|upc/.test(r.format) }));
     }
-    const z = await loadZxing();
-    const found = await z.readBarcodes(ctx.getImageData(0, 0, canvas.width, canvas.height),
-      { formats: ZXING, textMode: 'Plain', tryHarder: true, maxNumberOfSymbols: 8 });
-    return found.filter(r => r.isValid).map(r => ({ text: r.text, retail: /ean|upc/i.test(r.format) }));
+    return readWithZxing(ctx);
   }
 
   function decide(results) {
+    if (paused()) { seen.clear(); return; }
     const now = performance.now();
     for (const r of results) {
       const code = cleanCode(r.text);
