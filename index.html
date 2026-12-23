@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Job Scan</title>
+<meta name="description" content="Scan serial numbers and take photos for an install job, then post them to Slack.">
+<meta name="theme-color" content="#0b4a86">
+<meta name="robots" content="noindex">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="apple-mobile-web-app-title" content="Job Scan">
+<link rel="preload" href="vendor/atkinson.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app"></div>
+
+<dialog id="job-dialog" aria-labelledby="job-dialog-title">
+  <form method="dialog">
+    <h2 id="job-dialog-title">New job</h2>
+    <label for="job-name">Job number</label>
+    <input id="job-name" name="name" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60" placeholder="JOB-27959">
+    <div class="dialog-actions">
+      <button type="button" class="btn quiet" data-close>Cancel</button>
+      <button type="submit" class="btn primary" value="ok" id="job-dialog-ok">Create job</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="type-dialog" aria-labelledby="type-dialog-title">
+  <form method="dialog">
+    <h2 id="type-dialog-title">Type a serial number</h2>
+    <label for="type-code">Serial number</label>
+    <input id="type-code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="300">
+    <div class="dialog-actions">
+      <button type="button" class="btn quiet" data-close>Cancel</button>
+      <button type="submit" class="btn primary" value="ok">Add</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-text"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn quiet" data-close>Keep</button>
+      <button type="submit" class="btn danger" value="ok">Delete</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="photo-dialog" class="photo-dialog" aria-label="Photo">
+  <img id="photo-full" alt="">
+  <form method="dialog" class="dialog-actions">
+    <button type="submit" class="btn danger" value="delete">Delete photo</button>
+    <button type="button" class="btn primary" data-close>Close</button>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<noscript>Job Scan needs JavaScript turned on.</noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>

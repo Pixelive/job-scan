@@ -1,0 +1,17 @@
+{
+  "name": "Job Scan",
+  "short_name": "Job Scan",
+  "description": "Scan serial numbers and take photos for an install job, then post them to Slack.",
+  "id": "./",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#e6eaed",
+  "theme_color": "#0b4a86",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "icons/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
