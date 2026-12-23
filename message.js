@@ -4,6 +4,7 @@ export const CATEGORIES = [
   { id: 'inverter', name: 'Inverters', heading: 'Inv' },
   { id: 'battery', name: 'Batteries', heading: 'Batt' },
   { id: 'panel', name: 'Panels', heading: 'Panels' },
+  { id: 'optimiser', name: 'Optimisers', heading: 'Optimisers' },
   { id: 'bms', name: 'BMS', heading: 'BMS' },
   { id: 'backup', name: 'Backup box', heading: 'Backup box' },
   { id: 'ev', name: 'EV chargers', heading: 'EV charger' },
